@@ -38,6 +38,400 @@ input[type=number]{font:inherit;padding:6px 8px;border:1px solid var(--line);bor
 .stars button{padding:8px 12px;margin-right:4px}.stars button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .center{text-align:center;padding:60px 10px}
 .hide{display:none}
+svg.chart{touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:crosshair}
+.rd{min-height:20px;margin-top:4px}
+.clk{cursor:pointer}.clk:hover td{background:#faf8f4}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cd{aspect-ratio:1;border-radius:8px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:13px;position:relative;cursor:pointer;background:#faf8f4;color:var(--mute)}
+.cd.fut{opacity:.35;cursor:default}.cd.mini{border-radius:3px;font-size:0;border-color:transparent}.cd.empty{border:0;background:none;cursor:default}
+.cd i{position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--warn)}
+.cd.mini i{width:3px;height:3px;top:1px;right:1px}
+.wd{font-size:11px;color:var(--mute);text-align:center}
+.yr{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+.legend{height:8px;border-radius:5px;margin:10px 0 2px}
+textarea{font:inherit;width:100%;min-height:80px;padding:8px;border:1px solid var(--line);border-radius:10px;resize:vertical}
+.chip{padding:4px 10px;margin:0 6px 6px 0;font-size:13px;border-radius:999px}
+</style></head><body>
+<div class="wrap" id="app"></div>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script>
+"use strict";
+const CLIENT_ID="381432211530-229c139obb4jbhl6ni538dnar1rcpb5u.apps.googleusercontent.com";
+const SCOPES=["activity_and_fitness","health_metrics_and_measurements","sleep"].map(s=>"https://www.googleapis.com/auth/googlehealth."+s+".readonly").join(" ");
+const API="https://health.googleapis.com/v4/users/me/dataTypes/";
+const $=s=>document.querySelector(s);
+const store={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+let S={data:store.get("mp.data",{}),types:store.get("mp.types",{}),updated:store.get("mp.updated",null),failed:[],token:null,loading:false,msg:"",
+ tab:"overview",period:"week",offset:0,goals:store.get("mp.goals",{steps:0,weight:0}),ratings:store.get("mp.ratings",{}),sample:false,
+ day:null,notes:store.get("mp.notes",{}),cal:{m:"steps",per:"month",off:0}};
+let CH=[];const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+// ---------- dates ----------
+const pad=n=>String(n).padStart(2,"0");
+const ds=d=>d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
+const pd=s=>{const [y,m,d]=s.split("-").map(Number);return new Date(y,m-1,d)};
+const addDays=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
+const today=()=>{const d=new Date();return new Date(d.getFullYear(),d.getMonth(),d.getDate())};
+const civ=d=>({date:{year:d.getFullYear(),month:d.getMonth()+1,day:d.getDate()}});
+const dstr=o=>o&&o.year?o.year+"-"+pad(o.month)+"-"+pad(o.day):null;
+
+// ---------- sign in (Google Identity Services, token flow; token stays in memory) ----------
+let tokenClient=null;
+function initAuth(){
+  if(tokenClient||!(window.google&&google.accounts&&google.accounts.oauth2))return;
+  tokenClient=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPES,callback:async r=>{
+    if(r.error){S.msg="Google sign-in was not completed ("+r.error+").";render();return}
+    S.token=r.access_token;S.sample=false;store.set("mp.signedin",true);await refresh();}});
+}
+function signIn(){initAuth();if(!tokenClient){S.msg="Google sign-in is still loading. Try again in a moment.";render();return}tokenClient.requestAccessToken({prompt:store.get("mp.signedin",false)?"":"consent"})}
+function signOut(){
+  if(S.token&&window.google)google.accounts.oauth2.revoke(S.token,()=>{});
+  S.token=null;S.data={};S.types={};S.updated=null;S.sample=false;
+  ["mp.data","mp.types","mp.updated","mp.signedin"].forEach(k=>localStorage.removeItem(k));render();
+}
+
+// ---------- fetch ----------
+async function call(url,body){
+  const r=await fetch(url,{method:body?"POST":"GET",headers:Object.assign({Authorization:"Bearer "+S.token},body?{"Content-Type":"application/json"}:{}),body:body?JSON.stringify(body):undefined});
+  const j=await r.json().catch(()=>({}));
+  if(r.status===401){S.token=null;throw new Error("Your Google session ended. Sign in again.")}
+  if(!r.ok)throw new Error((j.error&&j.error.message)||("error "+r.status));
+  return j;
+}
+async function rollup(type,obj,suf,scale,chunk,from,to){
+  const out={};
+  for(let b=new Date(from);b<to;){
+    const e=new Date(Math.min(addDays(b,chunk).getTime(),to.getTime()));
+    const j=await call(API+type+"/dataPoints:dailyRollUp",{range:{start:civ(b),end:civ(e)},windowSizeDays:1});
+    for(const p of j.rollupDataPoints||[]){
+      const day=dstr(p.civilStartTime&&p.civilStartTime.date),v=p[obj];if(!day||!v)continue;
+      const k=Object.keys(v).find(k=>k.endsWith(suf));if(k==null)continue;const n=Number(v[k]);if(!isNaN(n))out[day]=n*scale;}
+    b=e;}
+  return out;
+}
+async function points(type,method,filter){
+  let all=[],page="";
+  do{const u=API+type+"/dataPoints"+method+"?filter="+encodeURIComponent(filter)+(page?"&pageToken="+encodeURIComponent(page):"");
+    const j=await call(u);all=all.concat(j.dataPoints||[]);page=j.nextPageToken||"";}while(page);
+  return all;
+}
+const STRENGTH=new Set(["STRENGTH_TRAINING","FREE_WEIGHTS","WEIGHTLIFTING","WEIGHTS","WEIGHT_MACHINES","FUNCTIONAL_STRENGTH_TRAINING","BODY_WEIGHT","POWERLIFTING","RESISTANCE_BANDS"]);
+async function refresh(){
+  if(!S.token){S.msg="Sign in with Google to load your data.";render();return}
+  S.loading=true;S.msg="";S.failed=[];render();
+  const end=addDays(today(),1),start=addDays(end,-365),since=ds(start),D={},types={};
+  const jobs=[
+   ["steps",()=>rollup("steps","steps","Sum",1,90,start,end),"steps"],
+   ["burned",()=>rollup("total-calories","totalCalories","Sum",1,14,start,end),"burned"],
+   ["distance",()=>rollup("distance","distance","Sum",1e-6,90,start,end),"distance"],
+   ["weight",()=>rollup("weight","weight","Avg",0.001,90,start,end),"weight"],
+   ["fat",()=>rollup("body-fat","bodyFat","Avg",1,90,start,end),"fat"]];
+  for(const [name,fn] of jobs){try{D[name]=await fn()}catch(e){S.failed.push(name+" ("+e.message+")");if(!S.token)break}}
+  const dailies=[["rhr","daily-resting-heart-rate","dailyRestingHeartRate","beatsPerMinute"],["hrv","daily-heart-rate-variability","dailyHeartRateVariability","averageHeartRateVariabilityMilliseconds"]];
+  for(const [k,t,o,f] of dailies){try{
+    for(const p of await points(t,"",t.replace(/-/g,"_")+'.date >= "'+since+'"')){const x=p[o];if(!x)continue;const day=dstr(x.date),v=Number(x[f]);if(day&&!isNaN(v))(D[k]=D[k]||{})[day]=v}
+  }catch(e){S.failed.push(t)}}
+  try{for(const p of await points("sleep",":reconcile",'sleep.interval.civil_end_time >= "'+since+'"')){
+    const s=p.sleep;if(!s||!s.interval)continue;const day=dstr(s.interval.civilEndTime&&s.interval.civilEndTime.date)||ds(new Date(s.interval.endTime));
+    const m=Number(s.summary&&s.summary.minutesAsleep);if(!isNaN(m)){D.sleep=D.sleep||{};D.sleep[day]=(D.sleep[day]||0)+m/60}}}catch(e){S.failed.push("sleep")}
+  try{for(const p of await points("exercise",":reconcile",'exercise.interval.civil_start_time >= "'+since+'"')){
+    const x=p.exercise;if(!x||!x.interval)continue;const day=dstr(x.interval.civilStartTime&&x.interval.civilStartTime.date)||ds(new Date(x.interval.startTime));
+    let sec=parseFloat(x.activeDuration);if(isNaN(sec)&&x.interval.startTime&&x.interval.endTime)sec=(new Date(x.interval.endTime)-new Date(x.interval.startTime))/1000;if(isNaN(sec))sec=0;
+    const raw=x.exerciseType||"OTHER",st=STRENGTH.has(raw),key=st?"strengthMin":"cardioMin";
+    D[key]=D[key]||{};D[key][day]=(D[key][day]||0)+sec/60;
+    const nm=raw.replace(/_/g," ").toLowerCase().replace(/\b\w/g,c=>c.toUpperCase());
+    (D.sessions=D.sessions||{});(D.sessions[day]=D.sessions[day]||[]).push({n:nm,m:Math.round(sec/60)});
+    types[nm]=types[nm]||{count:0,minutes:0};types[nm].count++;types[nm].minutes+=sec/60}}catch(e){S.failed.push("exercise")}
+  S.loading=false;
+  if(Object.values(D).every(v=>!Object.keys(v||{}).length)){S.msg=S.failed.length?"Could not load your data: "+S.failed.join(", ")+".":"No data in this Google Health account yet."}
+  else{S.data=D;S.types=types;S.updated=Date.now();store.set("mp.data",D);store.set("mp.types",types);store.set("mp.updated",S.updated);
+    if(S.failed.length)S.msg="Could not load: "+S.failed.join(", ")+"."}
+  render();
+}
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&S.token&&!S.loading&&(!S.updated||Date.now()-S.updated>15*60e3))refresh()});
+
+// ---------- sample preview ----------
+function loadSample(){
+  let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;const D={steps:{},burned:{},weight:{},rhr:{},hrv:{},sleep:{},strengthMin:{},cardioMin:{},fat:{},sessions:{}};
+  for(let i=200;i>=1;i--){const d=ds(addDays(today(),-i));
+    D.steps[d]=Math.round(4000+rnd()*9000);D.burned[d]=Math.round(2700+rnd()*1000);D.rhr[d]=Math.round(62+rnd()*6);D.hrv[d]=Math.round(35+rnd()*25);
+    D.sleep[d]=+(5.5+rnd()*3).toFixed(2);if(rnd()<.55)D.strengthMin[d]=Math.round(40+rnd()*60);if(rnd()<.4)D.cardioMin[d]=Math.round(20+rnd()*40);
+    D.sessions=D.sessions||{};{const a=[];if(D.strengthMin[d])a.push({n:"Strength Training",m:D.strengthMin[d]});if(D.cardioMin[d])a.push({n:"Walking",m:D.cardioMin[d]});if(a.length)D.sessions[d]=a}
+    D.weight[d]=+(95-i*0.03+rnd()).toFixed(1);D.fat[d]=+(24-i*0.02+rnd()*.5).toFixed(1)}
+  S.data=D;S.types={Strength:{count:110,minutes:6200},Walk:{count:90,minutes:2800}};S.sample=true;S.updated=Date.now();S.msg="";render();
+}
+
+// ---------- maths ----------
+const val=(k,d)=>(S.data[k]||{})[ds(d)];
+function range(k,a,b){const o=[];for(let d=new Date(a);d<=b;d=addDays(d,1)){const v=val(k,d);if(v!=null)o.push(v)}return o}
+const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+const sum=a=>a.reduce((x,y)=>x+y,0);
+const fmt=(v,dp=0)=>v==null?"—":Number(v).toLocaleString(undefined,{maximumFractionDigits:dp,minimumFractionDigits:dp});
+function lastDay(){let m=null;for(const k in S.data)for(const d in S.data[k]){if(m==null||d>m)m=d}return m?pd(m):null}
+function completeWeek(back){ // Sunday-Saturday, ends before today
+  const t=today();let sat=addDays(t,-((t.getDay()+1)%7||7));sat=addDays(sat,-7*back);return[addDays(sat,-6),sat]}
+function interval(){
+  const t=today();
+  if(S.period==="week"){const w=completeWeek(0);const e=addDays(w[1],7*S.offset);return[addDays(e,-6),e]}
+  if(S.period==="month"){const m=new Date(t.getFullYear(),t.getMonth()+S.offset,1);return[m,new Date(m.getFullYear(),m.getMonth()+1,0)]}
+  const y=t.getFullYear()+S.offset;return[new Date(y,0,1),new Date(y,11,31)]}
+
+// ---------- charts ----------
+function chart(pts,o){ // pts [{l,v}], o {kind,goal,dp,unit}
+  const W=640,H=170,L=34,R=8,T=10,B=22,vs=pts.map(p=>p.v).filter(v=>v!=null);
+  if(!vs.length)return'<div class="mute small" style="padding:30px 0;text-align:center">No data for this period</div>';
+  let lo=o.kind==="bar"?0:Math.min(...vs,...(o.goal?[o.goal]:[])),hi=Math.max(...vs,...(o.goal?[o.goal]:[]));
+  if(lo===hi){hi=lo+1}const pr=(hi-lo)*.1;if(o.kind!=="bar")lo-=pr;hi+=pr;
+  const x=i=>L+(pts.length===1?(W-L-R)/2:(W-L-R)*i/(pts.length-1)),y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
+  const bw=Math.max(2,(W-L-R)/pts.length*.7);const cid=CH.push({pts,kind:o.kind,o})-1;let s='<svg class="chart" data-c="'+cid+'" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">';
+  for(let g=0;g<=3;g++){const v=lo+(hi-lo)*g/3,yy=y(v);s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+yy+'" y2="'+yy+'" stroke="#e4dfd5"/><text x="2" y="'+(yy+4)+'" font-size="10" fill="#6f6b63">'+fmt(v,o.dp>0&&hi-lo<20?1:0)+'</text>'}
+  if(o.goal)s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(o.goal)+'" y2="'+y(o.goal)+'" stroke="#b4561c" stroke-dasharray="5 4"/>';
+  if(o.kind==="bar"){pts.forEach((p,i)=>{if(p.v==null)return;s+='<rect x="'+(L+(W-L-R)*(i+.15)/pts.length)+'" y="'+y(p.v)+'" width="'+bw+'" height="'+(y(0)-y(p.v))+'" fill="#1f6f5c" rx="2"><title>'+p.l+': '+fmt(p.v,o.dp)+' '+(o.unit||"")+'</title></rect>'})}
+  else{let d="",on=false;pts.forEach((p,i)=>{if(p.v==null){on=false;return}d+=(on?"L":"M")+x(i)+" "+y(p.v)+" ";on=true});s+='<path d="'+d+'" fill="none" stroke="#1f6f5c" stroke-width="2"/>';pts.forEach((p,i)=>{if(p.v!=null)s+='<circle cx="'+x(i)+'" cy="'+y(p.v)+'" r="3" fill="#1f6f5c"><title>'+p.l+': '+fmt(p.v,o.dp)+' '+(o.unit||"")+'</title></circle>'})}
+  const step=Math.ceil(pts.length/7);pts.forEach((p,i)=>{if(i%step===0)s+='<text x="'+(o.kind==="bar"?L+(W-L-R)*(i+.5)/pts.length:x(i))+'" y="'+(H-6)+'" font-size="10" text-anchor="middle" fill="#6f6b63">'+p.l+'</text>'});
+  pts.forEach((p,i)=>{if(p.n)s+='<circle cx="'+(o.kind==="bar"?L+(W-L-R)*(i+.5)/pts.length:x(i))+'" cy="'+(T+3)+'" r="3" fill="#b4561c" class="nd"/>'});
+  return s+'<line class="cur" x1="0" x2="0" y1="'+T+'" y2="'+(H-B)+'" stroke="#1d1d1b" stroke-width="1" visibility="hidden"/></svg>';
+}
+function series(k,agg){
+  const [a,b]=interval(),pts=[];
+  if(S.period==="year"){for(let m=0;m<12;m++){const f=new Date(a.getFullYear(),m,1),l=new Date(a.getFullYear(),m+1,0);const v=range(k,f,l);
+    pts.push({d:ds(f),ym:1,n:Object.keys(S.notes).some(k=>k.startsWith(ds(f).slice(0,7))),l:f.toLocaleString(undefined,{month:"short"}),v:v.length?(agg==="sum"?sum(v)/v.length:avg(v)):null})}}
+  else for(let d=new Date(a);d<=b;d=addDays(d,1))pts.push({d:ds(d),n:!!S.notes[ds(d)],l:S.period==="week"?d.toLocaleString(undefined,{weekday:"short"}):String(d.getDate()),v:val(k,d)==null?null:val(k,d)});
+  return pts}
+function summary(pts,agg,dp,unit){const v=pts.map(p=>p.v).filter(x=>x!=null);if(!v.length)return"No data";
+  return agg==="sum"&&S.period!=="year"?fmt(sum(v),dp)+" "+unit+" total, "+fmt(avg(v),dp)+" per day logged":"Average "+fmt(avg(v),dp)+" "+unit+(S.period==="year"?" per day, by month":"")}
+function metric(title,k,o){const pts=series(k,o.agg);return'<div class="card"><div class="row"><h2>'+title+'</h2><span class="sp"></span><span class="small mute">'+summary(pts,o.agg,o.dp,o.unit)+'</span></div>'+chart(pts,o)+'<div class="rd small mute">Touch or drag across the chart to read each day. Tap to open that day.</div></div>'}
+
+// ---------- readiness ----------
+function features(day){
+  const g=(k,d)=>val(k,d),dd=pd(day);
+  const base=range("rhr",addDays(dd,-28),addDays(dd,-1));if(base.length<14)return null;
+  const rhr=g("rhr",dd);if(rhr==null)return null;
+  const slp=g("sleep",dd),sleepMin=slp==null?null:slp*60;
+  let debt=0;for(let i=0;i<3;i++){const s=g("sleep",addDays(dd,-i));debt+=Math.max(0,450-(s==null||s*60<240?450:s*60))}
+  const ac=avg(range("burned",addDays(dd,-3),addDays(dd,-1))),ch=avg(range("burned",addDays(dd,-28),addDays(dd,-1)));
+  const smin3=sum(range("strengthMin",addDays(dd,-3),addDays(dd,-1)));
+  return{rhrDev:rhr-avg(base),sleepMin:sleepMin&&sleepMin>=240?sleepMin:null,debt,acr:ac&&ch?ac/ch:null,smin3,rhr,sleep:slp};
+}
+function score(f){let s=100;
+  if(f.rhrDev>0)s-=f.rhrDev*6;
+  if(f.sleepMin!=null)s-=Math.max(0,450-f.sleepMin)/450*45;
+  s-=Math.min(f.debt,360)/360*15;
+  if(f.acr!=null)s-=Math.max(0,f.acr-1.15)*40;
+  s-=Math.max(0,f.smin3-200)/200*10;
+  return Math.max(0,Math.min(100,s))}
+const tier=x=>x>=80?["PUSH","Heavy session or PRs are fine."]:x>=60?["NORMAL","Do the planned training."]:x>=40?["EASY","Zone-2 or light work; skip failure sets."]:["RECOVER","Walk, mobility, sleep."];
+function readinessView(){
+  const ld=lastDay();if(!ld)return'<div class="card mute">Load your data first.</div>';
+  const days=[];for(let i=0;i<45;i++){const d=ds(addDays(ld,-i)),f=features(d);if(f)days.push({d,f,s:score(f)})}
+  if(!days.length)return'<div class="card mute">Readiness needs at least 14 days of resting heart rate data.</div>';
+  const cur=days[0],t=tier(cur.s),c=cur.s>=80?"#1f6f5c":cur.s>=60?"#6a8f3a":cur.s>=40?"#b4861c":"#b4561c";
+  const parts=[];
+  if(cur.f.rhrDev>0)parts.push("resting HR +"+fmt(cur.f.rhrDev,1)+" bpm above your 28-day norm");
+  if(cur.f.sleepMin!=null&&cur.f.sleepMin<450)parts.push("sleep "+fmt(cur.f.sleepMin/60,1)+" h (target 7.5)");
+  if(cur.f.debt>0)parts.push("3-day sleep debt "+fmt(cur.f.debt/60,1)+" h");
+  if(cur.f.acr!=null&&cur.f.acr>1.15)parts.push("load spike x"+fmt(cur.f.acr,2));
+  if(cur.f.smin3>200)parts.push(fmt(cur.f.smin3,0)+" min lifting in 3 days");
+  const rated=S.ratings[cur.d];
+  const stars=[1,2,3,4,5].map(n=>'<button data-feel="'+n+'" class="'+(rated===n?"on":"")+'">'+n+'</button>').join("");
+  const rows=days.slice(0,10).map(x=>'<tr class="clk" data-day="'+x.d+'"><td>'+x.d+'</td><td>'+fmt(x.s)+'</td><td>'+(S.ratings[x.d]||"—")+'</td></tr>').join("");
+  const pairs=days.filter(x=>S.ratings[x.d]!=null);
+  let calib='<div class="small mute">Rate how you feel each day (1 = drained, 5 = great). After 28 ratings this page checks whether the score matches how you feel.</div>';
+  if(pairs.length>=28){const xs=pairs.map(p=>p.s),ys=pairs.map(p=>S.ratings[p.d]),mx=avg(xs),my=avg(ys);
+    let sxy=0,sxx=0,syy=0;xs.forEach((x,i)=>{sxy+=(x-mx)*(ys[i]-my);sxx+=(x-mx)**2;syy+=(ys[i]-my)**2});const r=sxy/Math.sqrt(sxx*syy);
+    calib='<div class="small">'+pairs.length+' rated days: correlation between score and feeling is <b>'+fmt(r,2)+'</b>. '+(r>=.4?"The score tracks how you feel.":r>=.2?"A weak link so far.":"No clear link yet; the weights are priors, not fitted to you.")+'</div>'}
+  return'<div class="card"><div class="row"><div><div class="big" style="color:'+c+'">'+fmt(cur.s)+'</div><div class="small mute">Readiness for '+cur.d+'</div></div><div class="sp"></div><div style="text-align:right"><h2>'+t[0]+'</h2><div class="small mute">'+t[1]+'</div></div></div>'
+   +'<div class="bar" style="margin:12px 0"><i style="width:'+cur.s+'%;background:'+c+'"></i></div>'
+   +'<div class="small">'+(parts.length?"Pulling it down: "+parts.join("; ")+".":"Nothing is pulling it down.")+'</div></div>'
+   +'<div class="card"><h2>How do you feel today?</h2><div class="stars" style="margin:10px 0">'+stars+'</div>'+calib+'</div>'
+   +'<div class="card"><h2>Last 10 days</h2><table><tr><th>Day</th><th>Score</th><th>Feel</th></tr>'+rows+'</table>'
+   +'<p class="small mute">Not medical advice. The weights come from general recovery science, not from your data: in my test on 191 days your sleep and resting HR did not predict same-day output. Your daily feeling rating is what makes it accurate.</p></div>';
+}
+
+
+// ---------- day page, calendar, chart scrubbing ----------
+const longDate=d=>d.toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric",year:"numeric"});
+const partsOf=f=>{const p=[];
+  if(f.rhrDev>0)p.push("resting HR +"+fmt(f.rhrDev,1)+" bpm above your 28-day norm");
+  if(f.sleepMin!=null&&f.sleepMin<450)p.push("sleep "+fmt(f.sleepMin/60,1)+" h (target 7.5)");
+  if(f.debt>0)p.push("3-day sleep debt "+fmt(f.debt/60,1)+" h");
+  if(f.acr!=null&&f.acr>1.15)p.push("load spike x"+fmt(f.acr,2));
+  if(f.smin3>200)p.push(fmt(f.smin3,0)+" min lifting in the 3 days before");
+  return p};
+const scoreColor=s=>s>=80?"#1f6f5c":s>=60?"#6a8f3a":s>=40?"#b4861c":"#b4561c";
+function dayView(){
+  const d=S.day,dt=pd(d),t=today(),g=k=>(S.data[k]||{})[d];
+  const base=k=>avg(range(k,addDays(dt,-28),addDays(dt,-1)));
+  const cell=(l,k,dp,u)=>{const v=g(k),b=base(k);
+    return kpi(l,v==null?"—":fmt(v,dp)+(u?" "+u:""),v==null?"no data":b==null?"no 28-day average":(v-b>=0?"+":"")+fmt(v-b,dp)+" vs 28-day avg")};
+  const f=features(d),sc=f?score(f):null,tr=f?tier(sc):null,pr=f?partsOf(f):[];
+  const ses=((S.data.sessions||{})[d]||[]);
+  const note=S.notes[d]||"",rated=S.ratings[d];
+  const stars=[1,2,3,4,5].map(n=>'<button data-feeld="'+n+'" class="'+(rated===n?"on":"")+'">'+n+'</button>').join("");
+  const chips=["Sick","Travel","Hard workout","Alcohol","Late night","Stressed"].map(c=>'<button class="chip" data-chip="'+c+'">'+c+'</button>').join("");
+  return'<div class="row" style="margin-bottom:12px"><button id="back">&#8592; Back</button><span class="sp"></span><button data-dday="-1">&#8592;</button><span style="min-width:180px;text-align:center"><b>'+longDate(dt)+'</b></span><button data-dday="1" '+(dt>=t?"disabled":"")+'>&#8594;</button></div>'
+   +(f?'<div class="card"><div class="row"><div><div class="big" style="color:'+scoreColor(sc)+'">'+fmt(sc)+'</div><div class="small mute">Readiness for this day</div></div><div class="sp"></div><div style="text-align:right"><b>'+tr[0]+'</b><div class="small mute">'+tr[1]+'</div></div></div><div class="bar" style="margin:12px 0"><i style="width:'+sc+'%;background:'+scoreColor(sc)+'"></i></div><div class="small">'+(pr.length?"Pulling it down: "+pr.join("; ")+".":"Nothing is pulling it down.")+'</div></div>'
+    :'<div class="card small mute">Readiness is not available for this day (it needs resting heart rate for the day and 14 of the 28 days before).</div>')
+   +'<div class="grid" style="margin-bottom:12px">'+cell("Steps","steps",0,"")+cell("Calories burned","burned",0,"kcal")+cell("Distance","distance",1,"km")+cell("Resting HR","rhr",0,"bpm")+cell("HRV","hrv",0,"ms")+cell("Sleep","sleep",1,"h")+cell("Weight","weight",1,"kg")+cell("Body fat","fat",1,"%")+cell("Strength","strengthMin",0,"min")+cell("Cardio","cardioMin",0,"min")+'</div>'
+   +'<div class="card"><h2>Workouts</h2>'+(ses.length?'<table><tr><th>Type</th><th>Minutes</th></tr>'+ses.map(s=>'<tr><td>'+esc(s.n)+'</td><td>'+fmt(s.m)+'</td></tr>').join("")+'</table>':'<p class="small mute" style="margin:8px 0 0">No workouts recorded this day.</p>')+'</div>'
+   +'<div class="card"><h2>How did you feel?</h2><div class="stars" style="margin:10px 0">'+stars+'</div><div class="small mute">1 = drained, 5 = great.</div></div>'
+   +'<div class="card"><h2>Note for this day</h2><div style="margin:10px 0">'+chips+'</div><textarea id="nt" placeholder="Sick, travel, hard workout, anything that explains this day">'+esc(note)+'</textarea><div class="small mute" id="ntm">Saved on this device as you type. A dot shows on charts and the calendar for days with a note.</div></div>';
+}
+function calView(){
+  const C=S.cal,t=today(),m=C.m;
+  const mv=d=>m==="steps"?val("steps",d):m==="sleep"?val("sleep",d):(()=>{const f=features(ds(d));return f?score(f):null})();
+  let lo=0,hi=1;
+  if(m!=="ready"){const all=Object.values(S.data[m]||{}).filter(v=>typeof v==="number");hi=Math.max(1,...all,m==="steps"?S.goals.steps||0:0);lo=m==="sleep"&&all.length?Math.min(...all):0;if(lo===hi)lo=0}
+  const col=v=>{if(v==null)return["",""];if(m==="ready")return[scoreColor(v),"#fff"];const x=Math.max(0,Math.min(1,(v-lo)/(hi-lo)));return["rgba(31,111,92,"+(.12+.88*x).toFixed(2)+")",x>.55?"#fff":"#1d1d1b"]};
+  const grid=(y,mo,mini)=>{let s='';const first=new Date(y,mo,1),n=new Date(y,mo+1,0).getDate();
+    for(let i=0;i<first.getDay();i++)s+='<div class="cd empty'+(mini?" mini":"")+'"></div>';
+    for(let d=1;d<=n;d++){const dt=new Date(y,mo,d),k=ds(dt),fut=dt>t,[bg,fg]=col(fut?null:mv(dt));
+      s+='<div class="cd'+(mini?" mini":"")+(fut?" fut":"")+'" '+(fut?"":'data-day="'+k+'"')+' style="'+(bg?"background:"+bg+";color:"+fg+";border-color:transparent":"")+'" title="'+k+'">'+(mini?"":d)+(S.notes[k]?'<i></i>':"")+'</div>'}
+    return'<div class="cal">'+s+'</div>'};
+  let body="",lab="";
+  if(C.per==="month"){const f=new Date(t.getFullYear(),t.getMonth()+C.off,1);lab=f.toLocaleString(undefined,{month:"long",year:"numeric"});
+    body='<div class="cal" style="margin-bottom:4px">'+"SMTWTFS".split("").map(x=>'<div class="wd">'+x+'</div>').join("")+'</div>'+grid(f.getFullYear(),f.getMonth(),false)}
+  else{const y=t.getFullYear()+C.off;lab=String(y);body='<div class="yr">'+Array.from({length:12},(_,i)=>'<div><div class="small mute" style="margin-bottom:4px">'+new Date(y,i,1).toLocaleString(undefined,{month:"long"})+'</div>'+grid(y,i,true)+'</div>').join("")+'</div>'}
+  const pill=(items,cur,attr)=>'<div class="pill">'+items.map(i=>'<button '+attr+'="'+i[0]+'" class="'+(cur===i[0]?"on":"")+'">'+i[1]+'</button>').join("")+'</div>';
+  const unit=m==="steps"?"steps":m==="sleep"?"h":"score";
+  const legend=m==="ready"?'<div class="small mute" style="margin-top:10px">Colours: <span style="color:#b4561c">&#9632;</span> RECOVER (&lt;40) <span style="color:#b4861c">&#9632;</span> EASY <span style="color:#6a8f3a">&#9632;</span> NORMAL <span style="color:#1f6f5c">&#9632;</span> PUSH (80+). Grey = no score for that day.</div>'
+    :'<div class="legend" style="background:linear-gradient(90deg,rgba(31,111,92,.12),rgba(31,111,92,1))"></div><div class="row small mute"><span>'+fmt(lo,m==="sleep"?1:0)+' '+unit+'</span><span class="sp"></span><span>'+fmt(hi,m==="sleep"?1:0)+' '+unit+'</span></div><div class="small mute">Grey = no data that day. Orange dot = day has a note.</div>';
+  const nk=Object.keys(S.notes).filter(k=>S.notes[k]).sort().reverse().slice(0,30);
+  return'<div class="row" style="margin-bottom:12px">'+pill([["steps","Steps"],["sleep","Sleep"],["ready","Readiness"]],m,"data-cm")+pill([["month","Month"],["year","Year"]],C.per,"data-cp")+'<span class="sp"></span><button data-co="-1">&#8592;</button><span class="small">'+lab+'</span><button data-co="1" '+(C.off>=0?"disabled":"")+'>&#8594;</button></div>'
+   +'<div class="card">'+body+legend+'<div class="small mute" style="margin-top:8px">Tap any day to open it.</div></div>'
+   +(nk.length?'<div class="card"><h2>Notes</h2><table>'+nk.map(k=>'<tr class="clk" data-day="'+k+'"><td style="white-space:nowrap">'+k+'</td><td style="text-align:left;padding-left:12px">'+esc(S.notes[k].slice(0,90))+'</td></tr>').join("")+'</table></div>':'');
+}
+function openDay(k){S.day=k;render();try{window.scrollTo(0,0)}catch(e){}}
+function wireCharts(){
+  document.querySelectorAll("svg.chart[data-c]").forEach(sv=>{
+    const c=CH[+sv.dataset.c];if(!c)return;
+    const card=sv.closest(".card"),rd=card&&card.querySelector(".rd"),cur=sv.querySelector(".cur"),W=640,L=34,R=8,n=c.pts.length;
+    const idx=e=>{const r=sv.getBoundingClientRect(),vx=(e.clientX-r.left)/(r.width||1)*W;
+      const i=c.kind==="bar"?Math.floor((vx-L)/(W-L-R)*n):Math.round((vx-L)/(W-L-R)*(n-1));return Math.max(0,Math.min(n-1,i||0))};
+    const show=i=>{const p=c.pts[i];if(!p)return;
+      const x=c.kind==="bar"?L+(W-L-R)*(i+.5)/n:(n===1?(L+W-R)/2:L+(W-L-R)*i/(n-1));
+      if(cur){cur.setAttribute("x1",x);cur.setAttribute("x2",x);cur.setAttribute("visibility","visible")}
+      const dt=p.d?pd(p.d):null,lab=dt?(p.ym?dt.toLocaleString(undefined,{month:"long",year:"numeric"})+" (daily average)":dt.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric",year:"numeric"})):p.l;
+      const v=p.v==null?"no data":fmt(p.v,c.o.dp)+" "+(c.o.unit||"");
+      if(rd){rd.innerHTML="<b>"+esc(lab)+"</b>: "+esc(v)+(p.ym?"":" &middot; tap to open this day")+(dt&&S.notes[p.d]?'<br><span class="warn">Note: '+esc(S.notes[p.d].slice(0,80))+"</span>":"");rd.classList.remove("mute")}};
+    let down=null;
+    sv.addEventListener("pointerdown",e=>{down={x:e.clientX,y:e.clientY,t:Date.now()};show(idx(e))});
+    sv.addEventListener("pointermove",e=>{show(idx(e))});
+    sv.addEventListener("pointerleave",e=>{if(e.pointerType==="mouse"&&cur)cur.setAttribute("visibility","hidden")});
+    sv.addEventListener("pointerup",e=>{if(!down)return;const ok=Math.abs(e.clientX-down.x)<8&&Math.abs(e.clientY-down.y)<8&&Date.now()-down.t<700;down=null;
+      if(!ok)return;const p=c.pts[idx(e)];if(!p||!p.d)return;
+      if(p.ym){const dt=pd(p.d),t=today();S.period="month";S.offset=(dt.getFullYear()-t.getFullYear())*12+dt.getMonth()-t.getMonth();if(S.offset>0)S.offset=0;render()}
+      else openDay(p.d)});
+    sv.addEventListener("pointercancel",()=>{down=null});
+  });
+}
+function wireDay(){
+  document.querySelectorAll("[data-day]").forEach(b=>b.onclick=()=>openDay(b.dataset.day));
+  document.querySelectorAll("[data-dday]").forEach(b=>b.onclick=()=>{const n=addDays(pd(S.day),+b.dataset.dday);if(n>today())return;S.day=ds(n);render()});
+  const bk=$("#back");if(bk)bk.onclick=()=>{S.day=null;render()};
+  const saveNote=v=>{if(v.trim())S.notes[S.day]=v;else delete S.notes[S.day];store.set("mp.notes",S.notes);const m=$("#ntm");if(m)m.textContent="Saved."};
+  const nt=$("#nt");if(nt)nt.oninput=()=>saveNote(nt.value);
+  document.querySelectorAll("[data-chip]").forEach(b=>b.onclick=()=>{const v=(nt.value.trim()?nt.value.trim()+"; ":"")+b.dataset.chip;nt.value=v;saveNote(v)});
+  document.querySelectorAll("[data-feeld]").forEach(b=>b.onclick=()=>{S.ratings[S.day]=+b.dataset.feeld;store.set("mp.ratings",S.ratings);render()});
+  document.querySelectorAll("[data-cm]").forEach(b=>b.onclick=()=>{S.cal.m=b.dataset.cm;render()});
+  document.querySelectorAll("[data-cp]").forEach(b=>b.onclick=()=>{S.cal.per=b.dataset.cp;S.cal.off=0;render()});
+  document.querySelectorAll("[data-co]").forEach(b=>b.onclick=()=>{S.cal.off=Math.min(0,S.cal.off+ +b.dataset.co);render()});
+}
+
+// ---------- views ----------
+const TABS=[["overview","Overview"],["steps","Steps & movement"],["weight","Weight"],["training","Training"],["sleep","Sleep"],["heart","Heart & recovery"],["cal","Calendar"],["ready","Readiness"]];
+function kpi(l,v,sub){return'<div class="card kpi" style="margin:0"><div class="l">'+l+'</div><div class="v">'+v+'</div><div class="small mute">'+sub+'</div></div>'}
+function overview(){
+  const [a,b]=completeWeek(0),[pa,pb]=completeWeek(1),w=(k,x,y)=>range(k,x,y);
+  const st=avg(w("steps",a,b)),pst=avg(w("steps",pa,pb)),sl=avg(w("sleep",a,b)),rh=avg(w("rhr",a,b)),prh=avg(w("rhr",pa,pb));
+  const wt=avg(w("weight",a,b)),pwt=avg(w("weight",pa,pb)),sm=sum(w("strengthMin",a,b));
+  const dl=(v,p,u,dp)=>v==null||p==null?"vs last week: —":"vs last week: "+(v-p>=0?"+":"")+fmt(v-p,dp)+" "+u;
+  const rows=[];const t=today();
+  for(let i=0;i<6;i++){const f=new Date(t.getFullYear(),t.getMonth()-i,1),l=new Date(t.getFullYear(),t.getMonth()-i+1,0);
+    rows.push('<tr><td>'+f.toLocaleString(undefined,{month:"short",year:"2-digit"})+'</td><td>'+fmt(avg(range("steps",f,l)))+'</td><td>'+fmt(avg(range("weight",f,l)),1)+'</td><td>'+fmt(avg(range("sleep",f,l)),1)+'</td><td>'+fmt(avg(range("rhr",f,l)))+'</td><td>'+fmt(sum(range("strengthMin",f,l)))+'</td></tr>')}
+  const types=Object.entries(S.types).sort((x,y)=>y[1].minutes-x[1].minutes).slice(0,8).map(([n,v])=>'<tr><td>'+n+'</td><td>'+v.count+'</td><td>'+fmt(v.minutes/60,1)+' h</td></tr>').join("");
+  return'<div class="small mute" style="margin-bottom:8px">Last complete week: '+ds(a)+' to '+ds(b)+' (Sunday to Saturday)</div><div class="grid" style="margin-bottom:12px">'
+   +kpi("Steps per day",fmt(st),dl(st,pst,"",0))+kpi("Weight (kg)",fmt(wt,1),dl(wt,pwt,"kg",1))+kpi("Sleep (h)",fmt(sl,1),"avg per night")
+   +kpi("Resting HR",fmt(rh),dl(rh,prh,"bpm",0))+kpi("Strength min",fmt(sm),"this week")+'</div>'
+   +'<div class="card"><h2>Month by month</h2><table><tr><th>Month</th><th>Steps/day</th><th>Weight</th><th>Sleep h</th><th>RHR</th><th>Lifting min</th></tr>'+rows.join("")+'</table></div>'
+   +(types?'<div class="card"><h2>Activity by type</h2><table><tr><th>Type</th><th>Sessions</th><th>Time</th></tr>'+types+'</table></div>':"");
+}
+function body(){
+  if(S.day)return dayView();const T=S.tab;if(T==="cal")return calView();if(T==="overview")return overview();if(T==="ready")return readinessView();
+  const bar=(()=>{const [a,b]=interval();const lab=S.period==="year"?a.getFullYear():S.period==="month"?a.toLocaleString(undefined,{month:"long",year:"numeric"}):a.toLocaleDateString(undefined,{month:"short",day:"numeric"})+" to "+b.toLocaleDateString(undefined,{month:"short",day:"numeric"});
+    return'<div class="row" style="margin-bottom:12px"><div class="pill">'+["week","month","year"].map(p=>'<button data-per="'+p+'" class="'+(S.period===p?"on":"")+'">'+p[0].toUpperCase()+p.slice(1)+'</button>').join("")+'</div><span class="sp"></span><button data-off="-1">&#8592;</button><span class="small">'+lab+'</span><button data-off="1" '+(S.offset>=0?"disabled":"")+'>&#8594;</button></div>'})();
+  let h=bar;
+  if(T==="steps")h+=metric("Steps","steps",{kind:"bar",agg:"avg",dp:0,unit:"steps",goal:S.goals.steps})+metric("Calories burned","burned",{kind:"bar",agg:"avg",dp:0,unit:"kcal"})+metric("Distance","distance",{kind:"bar",agg:"avg",dp:1,unit:"km"});
+  if(T==="weight")h+=metric("Weight","weight",{kind:"line",agg:"avg",dp:1,unit:"kg",goal:S.goals.weight})+metric("Body fat","fat",{kind:"line",agg:"avg",dp:1,unit:"%"});
+  if(T==="training")h+=metric("Strength minutes","strengthMin",{kind:"bar",agg:"sum",dp:0,unit:"min"})+metric("Cardio minutes","cardioMin",{kind:"bar",agg:"sum",dp:0,unit:"min"});
+  if(T==="sleep")h+=metric("Sleep","sleep",{kind:"bar",agg:"avg",dp:1,unit:"h"});
+  if(T==="heart")h+=metric("Resting heart rate","rhr",{kind:"line",agg:"avg",dp:0,unit:"bpm"})+metric("Heart rate variability","hrv",{kind:"line",agg:"avg",dp:0,unit:"ms"});
+  return h}
+function render(){
+  CH=[];
+  const signed=S.token||Object.keys(S.data).length;
+  if(!signed){$("#app").innerHTML='<div class="center"><h1>My fitness history</h1><p class="mute" style="max-width:420px;margin:14px auto">See your steps, weight, training, sleep, heart rate and a daily readiness score from your Google Health data. Your data stays in this browser.</p>'
+    +(S.msg?'<p class="warn small">'+S.msg+'</p>':"")+'<p><button class="pri" id="si">Sign in with Google</button></p><p><button class="link" id="sm">Preview the design with sample numbers</button></p><p class="small mute">Reads steps, activity, sleep, heart and body measurements, read-only. Sign out any time.</p></div>';
+    $("#si").onclick=signIn;$("#sm").onclick=loadSample;return}
+  const ld=lastDay();
+  $("#app").innerHTML='<div class="row"><h1>My fitness history</h1><span class="sp"></span><button id="rf">Refresh</button><button id="go">Goals</button><button id="so">Sign out</button></div>'
+   +(S.sample?'<p class="small warn"><b>Sample data. These numbers are made up, not yours.</b></p>':"")
+   +(S.loading?'<p class="small mute">Loading your data…</p>':"")+(S.msg?'<p class="small warn">'+S.msg+'</p>':"")
+   +'<p class="small mute">Data through '+(ld?ld.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"}):"—")+'. Weekly figures use complete Sunday to Saturday weeks only.'+(S.updated&&!S.sample?' Last updated '+new Date(S.updated).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+'.':"")+(S.token||S.sample?"":' Showing saved data; tap Refresh to sign in again.')+'</p>'
+   +'<div class="tabs">'+TABS.map(t=>'<button data-tab="'+t[0]+'" class="'+(S.tab===t[0]?"on":"")+'">'+t[1]+'</button>').join("")+'</div>'+body()
+   +'<div class="card hide" id="gc"><h2>Goals</h2><p class="small mute">Set 0 to hide a goal line.</p><div class="row">Steps per day <input type="number" id="gs" value="'+S.goals.steps+'"> Weight kg <input type="number" id="gw" step="0.1" value="'+S.goals.weight+'"> <button class="pri" id="gsave">Save</button></div></div>';
+  $("#rf").onclick=()=>S.sample?loadSample():S.token?refresh():signIn();$("#so").onclick=signOut;$("#go").onclick=()=>$("#gc").classList.toggle("hide");
+  $("#gsave").onclick=()=>{S.goals={steps:+$("#gs").value||0,weight:+$("#gw").value||0};store.set("mp.goals",S.goals);render()};
+  document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab;S.offset=0;S.day=null;render()});
+  document.querySelectorAll("[data-per]").forEach(b=>b.onclick=()=>{S.period=b.dataset.per;S.offset=0;render()});
+  document.querySelectorAll("[data-off]").forEach(b=>b.onclick=()=>{S.offset+=+b.dataset.off;if(S.offset>0)S.offset=0;render()});
+  document.querySelectorAll("[data-feel]").forEach(b=>b.onclick=()=>{const ld2=lastDay();S.ratings[ds(ld2)]=+b.dataset.feel;store.set("mp.ratings",S.ratings);render()});
+  wireCharts();wireDay();
+}
+render();
+if("serviceWorker"in navigator)addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
+window.addEventListener("load",()=>{let n=0;const t=setInterval(()=>{initAuth();if(tokenClient||++n>40)clearInterval(t)},250)});
+</script></body></html>
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>My fitness history</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="data:image/png;base64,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">
+<meta name="theme-color" content="#f6f3ee">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Progress">
+<style>
+:root{--bg:#f6f3ee;--card:#fff;--ink:#1d1d1b;--mute:#6f6b63;--line:#e4dfd5;--acc:#1f6f5c;--warn:#b4561c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top) 0 40px}
+.wrap{max-width:860px;margin:0 auto;padding:16px}
+h1,h2{font-family:Georgia,"Times New Roman",serif;font-weight:500;margin:0}
+h1{font-size:28px} h2{font-size:18px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.sp{flex:1}
+.mute{color:var(--mute)} .small{font-size:12.5px} .warn{color:var(--warn)}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:8px 14px}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button.link{border:0;background:none;color:var(--acc);padding:4px 6px}
+.tabs{display:flex;gap:18px;overflow-x:auto;border-bottom:1px solid var(--line);margin:14px 0}
+.tabs button{border:0;background:none;border-radius:0;padding:8px 0;color:var(--mute);white-space:nowrap;border-bottom:2px solid transparent}
+.tabs button.on{color:var(--ink);border-bottom-color:var(--ink)}
+.pill{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden;background:var(--card)}
+.pill button{border:0;border-radius:0;padding:6px 14px;background:none}.pill button.on{background:var(--ink);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.kpi .v{font:500 26px Georgia,serif}.kpi .l{color:var(--mute);font-size:12.5px}
+.chart{width:100%;height:170px;display:block}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:right;padding:6px 4px;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left}th{color:var(--mute);font-weight:500}
+.big{font:500 64px Georgia,serif;line-height:1}
+.bar{height:10px;border-radius:6px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%}
+input[type=number]{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px;width:90px}
+.stars button{padding:8px 12px;margin-right:4px}.stars button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.center{text-align:center;padding:60px 10px}
+.hide{display:none}
 </style></head><body>
 <div class="wrap" id="app"></div>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
