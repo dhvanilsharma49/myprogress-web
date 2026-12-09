@@ -38,6 +38,7 @@ input[type=number]{font:inherit;padding:6px 8px;border:1px solid var(--line);bor
 .stars button{padding:8px 12px;margin-right:4px}.stars button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .center{text-align:center;padding:60px 10px}
 .hide{display:none}
+.menu{position:absolute;right:0;top:46px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:6px;display:flex;flex-direction:column;min-width:160px;z-index:10}.menu.hide{display:none}.menu button{border:0;text-align:left;background:none;padding:11px 12px}
 svg.chart{touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:crosshair}
 .rd{min-height:20px;margin-top:4px}
 .clk{cursor:pointer}.clk:hover td{background:#faf8f4}
@@ -374,13 +375,14 @@ function render(){
     +(S.msg?'<p class="warn small">'+S.msg+'</p>':"")+'<p><button class="pri" id="si">Sign in with Google</button></p><p><button class="link" id="sm">Preview the design with sample numbers</button></p><p class="small mute">Reads steps, activity, sleep, heart and body measurements, read-only. Sign out any time.</p></div>';
     $("#si").onclick=signIn;$("#sm").onclick=loadSample;return}
   const ld=lastDay();
-  $("#app").innerHTML='<div class="row"><h1>My fitness history</h1><span class="sp"></span><button id="rf">Refresh</button><button id="go">Goals</button><button id="so">Sign out</button></div>'
+  $("#app").innerHTML='<div class="row" style="position:relative"><h1>My fitness history</h1><span class="sp"></span><button id="mn" aria-label="Menu" style="font-size:22px;line-height:1;padding:6px 14px">&#8942;</button><div class="menu hide" id="mm"><button id="rf">Refresh</button><button id="go">Goals</button><button id="so">Sign out</button></div></div>'
+   +'<div class="card hide" id="gc" style="margin-top:12px"><h2>Goals</h2><p class="small mute">Set 0 to hide a goal line.</p><div class="row">Steps per day <input type="number" id="gs" value="'+S.goals.steps+'"> Weight kg <input type="number" id="gw" step="0.1" value="'+S.goals.weight+'"> <button class="pri" id="gsave">Save</button> <button id="gcancel">Cancel</button></div></div>'
    +(S.sample?'<p class="small warn"><b>Sample data. These numbers are made up, not yours.</b></p>':"")
    +(S.loading?'<p class="small mute">Loading your data…</p>':"")+(S.msg?'<p class="small warn">'+S.msg+'</p>':"")
    +'<p class="small mute">Data through '+(ld?ld.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"}):"—")+'. Weekly figures use complete Sunday to Saturday weeks only.'+(S.updated&&!S.sample?' Last updated '+new Date(S.updated).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+'.':"")+(S.token||S.sample?"":' Showing saved data; tap Refresh to sign in again.')+'</p>'
    +'<div class="tabs">'+TABS.map(t=>'<button data-tab="'+t[0]+'" class="'+(S.tab===t[0]?"on":"")+'">'+t[1]+'</button>').join("")+'</div>'+body()
-   +'<div class="card hide" id="gc"><h2>Goals</h2><p class="small mute">Set 0 to hide a goal line.</p><div class="row">Steps per day <input type="number" id="gs" value="'+S.goals.steps+'"> Weight kg <input type="number" id="gw" step="0.1" value="'+S.goals.weight+'"> <button class="pri" id="gsave">Save</button></div></div>';
-  $("#rf").onclick=()=>S.sample?loadSample():S.token?refresh():signIn();$("#so").onclick=signOut;$("#go").onclick=()=>$("#gc").classList.toggle("hide");
+   ;
+  $("#rf").onclick=()=>S.sample?loadSample():S.token?refresh():signIn();$("#so").onclick=signOut;$("#mn").onclick=e=>{e.stopPropagation();$("#mm").classList.toggle("hide")};$("#go").onclick=()=>{$("#mm").classList.add("hide");$("#gc").classList.remove("hide");try{window.scrollTo(0,0)}catch(e){}};$("#gcancel").onclick=()=>$("#gc").classList.add("hide");
   $("#gsave").onclick=()=>{S.goals={steps:+$("#gs").value||0,weight:+$("#gw").value||0};store.set("mp.goals",S.goals);render()};
   document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab;S.offset=0;S.day=null;render()});
   document.querySelectorAll("[data-per]").forEach(b=>b.onclick=()=>{S.period=b.dataset.per;S.offset=0;render()});
@@ -388,6 +390,7 @@ function render(){
   document.querySelectorAll("[data-feel]").forEach(b=>b.onclick=()=>{const ld2=lastDay();S.ratings[ds(ld2)]=+b.dataset.feel;store.set("mp.ratings",S.ratings);render()});
   wireCharts();wireDay();
 }
+document.addEventListener("click",e=>{const m=$("#mm");if(m&&!e.target.closest("#mn,#mm"))m.classList.add("hide")});
 render();
 if("serviceWorker"in navigator)addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
 window.addEventListener("load",()=>{let n=0;const t=setInterval(()=>{initAuth();if(tokenClient||++n>40)clearInterval(t)},250)});
