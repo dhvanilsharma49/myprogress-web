@@ -38,6 +38,19 @@ input[type=number]{font:inherit;padding:6px 8px;border:1px solid var(--line);bor
 .stars button{padding:8px 12px;margin-right:4px}.stars button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .center{text-align:center;padding:60px 10px}
 .hide{display:none}
+svg.chart{touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:crosshair}
+.rd{min-height:20px;margin-top:4px}
+.clk{cursor:pointer}.clk:hover td{background:#faf8f4}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cd{aspect-ratio:1;border-radius:8px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:13px;position:relative;cursor:pointer;background:#faf8f4;color:var(--mute)}
+.cd.fut{opacity:.35;cursor:default}.cd.mini{border-radius:3px;font-size:0;border-color:transparent}.cd.empty{border:0;background:none;cursor:default}
+.cd i{position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--warn)}
+.cd.mini i{width:3px;height:3px;top:1px;right:1px}
+.wd{font-size:11px;color:var(--mute);text-align:center}
+.yr{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+.legend{height:8px;border-radius:5px;margin:10px 0 2px}
+textarea{font:inherit;width:100%;min-height:80px;padding:8px;border:1px solid var(--line);border-radius:10px;resize:vertical}
+.chip{padding:4px 10px;margin:0 6px 6px 0;font-size:13px;border-radius:999px}
 </style></head><body>
 <div class="wrap" id="app"></div>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -49,7 +62,9 @@ const API="https://health.googleapis.com/v4/users/me/dataTypes/";
 const $=s=>document.querySelector(s);
 const store={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 let S={data:store.get("mp.data",{}),types:store.get("mp.types",{}),updated:store.get("mp.updated",null),failed:[],token:null,loading:false,msg:"",
- tab:"overview",period:"week",offset:0,goals:store.get("mp.goals",{steps:0,weight:0}),ratings:store.get("mp.ratings",{}),sample:false};
+ tab:"overview",period:"week",offset:0,goals:store.get("mp.goals",{steps:0,weight:0}),ratings:store.get("mp.ratings",{}),sample:false,
+ day:null,notes:store.get("mp.notes",{}),cal:{m:"steps",per:"month",off:0}};
+let CH=[];const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 // ---------- dates ----------
 const pad=n=>String(n).padStart(2,"0");
@@ -125,6 +140,7 @@ async function refresh(){
     const raw=x.exerciseType||"OTHER",st=STRENGTH.has(raw),key=st?"strengthMin":"cardioMin";
     D[key]=D[key]||{};D[key][day]=(D[key][day]||0)+sec/60;
     const nm=raw.replace(/_/g," ").toLowerCase().replace(/\b\w/g,c=>c.toUpperCase());
+    (D.sessions=D.sessions||{});(D.sessions[day]=D.sessions[day]||[]).push({n:nm,m:Math.round(sec/60)});
     types[nm]=types[nm]||{count:0,minutes:0};types[nm].count++;types[nm].minutes+=sec/60}}catch(e){S.failed.push("exercise")}
   S.loading=false;
   if(Object.values(D).every(v=>!Object.keys(v||{}).length)){S.msg=S.failed.length?"Could not load your data: "+S.failed.join(", ")+".":"No data in this Google Health account yet."}
@@ -136,10 +152,11 @@ document.addEventListener("visibilitychange",()=>{if(document.visibilityState===
 
 // ---------- sample preview ----------
 function loadSample(){
-  let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;const D={steps:{},burned:{},weight:{},rhr:{},hrv:{},sleep:{},strengthMin:{},cardioMin:{},fat:{}};
+  let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;const D={steps:{},burned:{},weight:{},rhr:{},hrv:{},sleep:{},strengthMin:{},cardioMin:{},fat:{},sessions:{}};
   for(let i=200;i>=1;i--){const d=ds(addDays(today(),-i));
     D.steps[d]=Math.round(4000+rnd()*9000);D.burned[d]=Math.round(2700+rnd()*1000);D.rhr[d]=Math.round(62+rnd()*6);D.hrv[d]=Math.round(35+rnd()*25);
     D.sleep[d]=+(5.5+rnd()*3).toFixed(2);if(rnd()<.55)D.strengthMin[d]=Math.round(40+rnd()*60);if(rnd()<.4)D.cardioMin[d]=Math.round(20+rnd()*40);
+    D.sessions=D.sessions||{};{const a=[];if(D.strengthMin[d])a.push({n:"Strength Training",m:D.strengthMin[d]});if(D.cardioMin[d])a.push({n:"Walking",m:D.cardioMin[d]});if(a.length)D.sessions[d]=a}
     D.weight[d]=+(95-i*0.03+rnd()).toFixed(1);D.fat[d]=+(24-i*0.02+rnd()*.5).toFixed(1)}
   S.data=D;S.types={Strength:{count:110,minutes:6200},Walk:{count:90,minutes:2800}};S.sample=true;S.updated=Date.now();S.msg="";render();
 }
@@ -166,23 +183,24 @@ function chart(pts,o){ // pts [{l,v}], o {kind,goal,dp,unit}
   let lo=o.kind==="bar"?0:Math.min(...vs,...(o.goal?[o.goal]:[])),hi=Math.max(...vs,...(o.goal?[o.goal]:[]));
   if(lo===hi){hi=lo+1}const pr=(hi-lo)*.1;if(o.kind!=="bar")lo-=pr;hi+=pr;
   const x=i=>L+(pts.length===1?(W-L-R)/2:(W-L-R)*i/(pts.length-1)),y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
-  const bw=Math.max(2,(W-L-R)/pts.length*.7);let s='<svg class="chart" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">';
+  const bw=Math.max(2,(W-L-R)/pts.length*.7);const cid=CH.push({pts,kind:o.kind,o})-1;let s='<svg class="chart" data-c="'+cid+'" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">';
   for(let g=0;g<=3;g++){const v=lo+(hi-lo)*g/3,yy=y(v);s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+yy+'" y2="'+yy+'" stroke="#e4dfd5"/><text x="2" y="'+(yy+4)+'" font-size="10" fill="#6f6b63">'+fmt(v,o.dp>0&&hi-lo<20?1:0)+'</text>'}
   if(o.goal)s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(o.goal)+'" y2="'+y(o.goal)+'" stroke="#b4561c" stroke-dasharray="5 4"/>';
   if(o.kind==="bar"){pts.forEach((p,i)=>{if(p.v==null)return;s+='<rect x="'+(L+(W-L-R)*(i+.15)/pts.length)+'" y="'+y(p.v)+'" width="'+bw+'" height="'+(y(0)-y(p.v))+'" fill="#1f6f5c" rx="2"><title>'+p.l+': '+fmt(p.v,o.dp)+' '+(o.unit||"")+'</title></rect>'})}
   else{let d="",on=false;pts.forEach((p,i)=>{if(p.v==null){on=false;return}d+=(on?"L":"M")+x(i)+" "+y(p.v)+" ";on=true});s+='<path d="'+d+'" fill="none" stroke="#1f6f5c" stroke-width="2"/>';pts.forEach((p,i)=>{if(p.v!=null)s+='<circle cx="'+x(i)+'" cy="'+y(p.v)+'" r="3" fill="#1f6f5c"><title>'+p.l+': '+fmt(p.v,o.dp)+' '+(o.unit||"")+'</title></circle>'})}
   const step=Math.ceil(pts.length/7);pts.forEach((p,i)=>{if(i%step===0)s+='<text x="'+(o.kind==="bar"?L+(W-L-R)*(i+.5)/pts.length:x(i))+'" y="'+(H-6)+'" font-size="10" text-anchor="middle" fill="#6f6b63">'+p.l+'</text>'});
-  return s+'</svg>';
+  pts.forEach((p,i)=>{if(p.n)s+='<circle cx="'+(o.kind==="bar"?L+(W-L-R)*(i+.5)/pts.length:x(i))+'" cy="'+(T+3)+'" r="3" fill="#b4561c" class="nd"/>'});
+  return s+'<line class="cur" x1="0" x2="0" y1="'+T+'" y2="'+(H-B)+'" stroke="#1d1d1b" stroke-width="1" visibility="hidden"/></svg>';
 }
 function series(k,agg){
   const [a,b]=interval(),pts=[];
   if(S.period==="year"){for(let m=0;m<12;m++){const f=new Date(a.getFullYear(),m,1),l=new Date(a.getFullYear(),m+1,0);const v=range(k,f,l);
-    pts.push({l:f.toLocaleString(undefined,{month:"short"}),v:v.length?(agg==="sum"?sum(v)/v.length:avg(v)):null})}}
-  else for(let d=new Date(a);d<=b;d=addDays(d,1))pts.push({l:S.period==="week"?d.toLocaleString(undefined,{weekday:"short"}):String(d.getDate()),v:val(k,d)==null?null:val(k,d)});
+    pts.push({d:ds(f),ym:1,n:Object.keys(S.notes).some(k=>k.startsWith(ds(f).slice(0,7))),l:f.toLocaleString(undefined,{month:"short"}),v:v.length?(agg==="sum"?sum(v)/v.length:avg(v)):null})}}
+  else for(let d=new Date(a);d<=b;d=addDays(d,1))pts.push({d:ds(d),n:!!S.notes[ds(d)],l:S.period==="week"?d.toLocaleString(undefined,{weekday:"short"}):String(d.getDate()),v:val(k,d)==null?null:val(k,d)});
   return pts}
 function summary(pts,agg,dp,unit){const v=pts.map(p=>p.v).filter(x=>x!=null);if(!v.length)return"No data";
   return agg==="sum"&&S.period!=="year"?fmt(sum(v),dp)+" "+unit+" total, "+fmt(avg(v),dp)+" per day logged":"Average "+fmt(avg(v),dp)+" "+unit+(S.period==="year"?" per day, by month":"")}
-function metric(title,k,o){const pts=series(k,o.agg);return'<div class="card"><div class="row"><h2>'+title+'</h2><span class="sp"></span><span class="small mute">'+summary(pts,o.agg,o.dp,o.unit)+'</span></div>'+chart(pts,o)+'</div>'}
+function metric(title,k,o){const pts=series(k,o.agg);return'<div class="card"><div class="row"><h2>'+title+'</h2><span class="sp"></span><span class="small mute">'+summary(pts,o.agg,o.dp,o.unit)+'</span></div>'+chart(pts,o)+'<div class="rd small mute">Touch or drag across the chart to read each day. Tap to open that day.</div></div>'}
 
 // ---------- readiness ----------
 function features(day){
@@ -216,7 +234,7 @@ function readinessView(){
   if(cur.f.smin3>200)parts.push(fmt(cur.f.smin3,0)+" min lifting in 3 days");
   const rated=S.ratings[cur.d];
   const stars=[1,2,3,4,5].map(n=>'<button data-feel="'+n+'" class="'+(rated===n?"on":"")+'">'+n+'</button>').join("");
-  const rows=days.slice(0,10).map(x=>'<tr><td>'+x.d+'</td><td>'+fmt(x.s)+'</td><td>'+(S.ratings[x.d]||"—")+'</td></tr>').join("");
+  const rows=days.slice(0,10).map(x=>'<tr class="clk" data-day="'+x.d+'"><td>'+x.d+'</td><td>'+fmt(x.s)+'</td><td>'+(S.ratings[x.d]||"—")+'</td></tr>').join("");
   const pairs=days.filter(x=>S.ratings[x.d]!=null);
   let calib='<div class="small mute">Rate how you feel each day (1 = drained, 5 = great). After 28 ratings this page checks whether the score matches how you feel.</div>';
   if(pairs.length>=28){const xs=pairs.map(p=>p.s),ys=pairs.map(p=>S.ratings[p.d]),mx=avg(xs),my=avg(ys);
@@ -230,8 +248,98 @@ function readinessView(){
    +'<p class="small mute">Not medical advice. The weights come from general recovery science, not from your data: in my test on 191 days your sleep and resting HR did not predict same-day output. Your daily feeling rating is what makes it accurate.</p></div>';
 }
 
+
+// ---------- day page, calendar, chart scrubbing ----------
+const longDate=d=>d.toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric",year:"numeric"});
+const partsOf=f=>{const p=[];
+  if(f.rhrDev>0)p.push("resting HR +"+fmt(f.rhrDev,1)+" bpm above your 28-day norm");
+  if(f.sleepMin!=null&&f.sleepMin<450)p.push("sleep "+fmt(f.sleepMin/60,1)+" h (target 7.5)");
+  if(f.debt>0)p.push("3-day sleep debt "+fmt(f.debt/60,1)+" h");
+  if(f.acr!=null&&f.acr>1.15)p.push("load spike x"+fmt(f.acr,2));
+  if(f.smin3>200)p.push(fmt(f.smin3,0)+" min lifting in the 3 days before");
+  return p};
+const scoreColor=s=>s>=80?"#1f6f5c":s>=60?"#6a8f3a":s>=40?"#b4861c":"#b4561c";
+function dayView(){
+  const d=S.day,dt=pd(d),t=today(),g=k=>(S.data[k]||{})[d];
+  const base=k=>avg(range(k,addDays(dt,-28),addDays(dt,-1)));
+  const cell=(l,k,dp,u)=>{const v=g(k),b=base(k);
+    return kpi(l,v==null?"—":fmt(v,dp)+(u?" "+u:""),v==null?"no data":b==null?"no 28-day average":(v-b>=0?"+":"")+fmt(v-b,dp)+" vs 28-day avg")};
+  const f=features(d),sc=f?score(f):null,tr=f?tier(sc):null,pr=f?partsOf(f):[];
+  const ses=((S.data.sessions||{})[d]||[]);
+  const note=S.notes[d]||"",rated=S.ratings[d];
+  const stars=[1,2,3,4,5].map(n=>'<button data-feeld="'+n+'" class="'+(rated===n?"on":"")+'">'+n+'</button>').join("");
+  const chips=["Sick","Travel","Hard workout","Alcohol","Late night","Stressed"].map(c=>'<button class="chip" data-chip="'+c+'">'+c+'</button>').join("");
+  return'<div class="row" style="margin-bottom:12px"><button id="back">&#8592; Back</button><span class="sp"></span><button data-dday="-1">&#8592;</button><span style="min-width:180px;text-align:center"><b>'+longDate(dt)+'</b></span><button data-dday="1" '+(dt>=t?"disabled":"")+'>&#8594;</button></div>'
+   +(f?'<div class="card"><div class="row"><div><div class="big" style="color:'+scoreColor(sc)+'">'+fmt(sc)+'</div><div class="small mute">Readiness for this day</div></div><div class="sp"></div><div style="text-align:right"><b>'+tr[0]+'</b><div class="small mute">'+tr[1]+'</div></div></div><div class="bar" style="margin:12px 0"><i style="width:'+sc+'%;background:'+scoreColor(sc)+'"></i></div><div class="small">'+(pr.length?"Pulling it down: "+pr.join("; ")+".":"Nothing is pulling it down.")+'</div></div>'
+    :'<div class="card small mute">Readiness is not available for this day (it needs resting heart rate for the day and 14 of the 28 days before).</div>')
+   +'<div class="grid" style="margin-bottom:12px">'+cell("Steps","steps",0,"")+cell("Calories burned","burned",0,"kcal")+cell("Distance","distance",1,"km")+cell("Resting HR","rhr",0,"bpm")+cell("HRV","hrv",0,"ms")+cell("Sleep","sleep",1,"h")+cell("Weight","weight",1,"kg")+cell("Body fat","fat",1,"%")+cell("Strength","strengthMin",0,"min")+cell("Cardio","cardioMin",0,"min")+'</div>'
+   +'<div class="card"><h2>Workouts</h2>'+(ses.length?'<table><tr><th>Type</th><th>Minutes</th></tr>'+ses.map(s=>'<tr><td>'+esc(s.n)+'</td><td>'+fmt(s.m)+'</td></tr>').join("")+'</table>':'<p class="small mute" style="margin:8px 0 0">No workouts recorded this day.</p>')+'</div>'
+   +'<div class="card"><h2>How did you feel?</h2><div class="stars" style="margin:10px 0">'+stars+'</div><div class="small mute">1 = drained, 5 = great.</div></div>'
+   +'<div class="card"><h2>Note for this day</h2><div style="margin:10px 0">'+chips+'</div><textarea id="nt" placeholder="Sick, travel, hard workout, anything that explains this day">'+esc(note)+'</textarea><div class="small mute" id="ntm">Saved on this device as you type. A dot shows on charts and the calendar for days with a note.</div></div>';
+}
+function calView(){
+  const C=S.cal,t=today(),m=C.m;
+  const mv=d=>m==="steps"?val("steps",d):m==="sleep"?val("sleep",d):(()=>{const f=features(ds(d));return f?score(f):null})();
+  let lo=0,hi=1;
+  if(m!=="ready"){const all=Object.values(S.data[m]||{}).filter(v=>typeof v==="number");hi=Math.max(1,...all,m==="steps"?S.goals.steps||0:0);lo=m==="sleep"&&all.length?Math.min(...all):0;if(lo===hi)lo=0}
+  const col=v=>{if(v==null)return["",""];if(m==="ready")return[scoreColor(v),"#fff"];const x=Math.max(0,Math.min(1,(v-lo)/(hi-lo)));return["rgba(31,111,92,"+(.12+.88*x).toFixed(2)+")",x>.55?"#fff":"#1d1d1b"]};
+  const grid=(y,mo,mini)=>{let s='';const first=new Date(y,mo,1),n=new Date(y,mo+1,0).getDate();
+    for(let i=0;i<first.getDay();i++)s+='<div class="cd empty'+(mini?" mini":"")+'"></div>';
+    for(let d=1;d<=n;d++){const dt=new Date(y,mo,d),k=ds(dt),fut=dt>t,[bg,fg]=col(fut?null:mv(dt));
+      s+='<div class="cd'+(mini?" mini":"")+(fut?" fut":"")+'" '+(fut?"":'data-day="'+k+'"')+' style="'+(bg?"background:"+bg+";color:"+fg+";border-color:transparent":"")+'" title="'+k+'">'+(mini?"":d)+(S.notes[k]?'<i></i>':"")+'</div>'}
+    return'<div class="cal">'+s+'</div>'};
+  let body="",lab="";
+  if(C.per==="month"){const f=new Date(t.getFullYear(),t.getMonth()+C.off,1);lab=f.toLocaleString(undefined,{month:"long",year:"numeric"});
+    body='<div class="cal" style="margin-bottom:4px">'+"SMTWTFS".split("").map(x=>'<div class="wd">'+x+'</div>').join("")+'</div>'+grid(f.getFullYear(),f.getMonth(),false)}
+  else{const y=t.getFullYear()+C.off;lab=String(y);body='<div class="yr">'+Array.from({length:12},(_,i)=>'<div><div class="small mute" style="margin-bottom:4px">'+new Date(y,i,1).toLocaleString(undefined,{month:"long"})+'</div>'+grid(y,i,true)+'</div>').join("")+'</div>'}
+  const pill=(items,cur,attr)=>'<div class="pill">'+items.map(i=>'<button '+attr+'="'+i[0]+'" class="'+(cur===i[0]?"on":"")+'">'+i[1]+'</button>').join("")+'</div>';
+  const unit=m==="steps"?"steps":m==="sleep"?"h":"score";
+  const legend=m==="ready"?'<div class="small mute" style="margin-top:10px">Colours: <span style="color:#b4561c">&#9632;</span> RECOVER (&lt;40) <span style="color:#b4861c">&#9632;</span> EASY <span style="color:#6a8f3a">&#9632;</span> NORMAL <span style="color:#1f6f5c">&#9632;</span> PUSH (80+). Grey = no score for that day.</div>'
+    :'<div class="legend" style="background:linear-gradient(90deg,rgba(31,111,92,.12),rgba(31,111,92,1))"></div><div class="row small mute"><span>'+fmt(lo,m==="sleep"?1:0)+' '+unit+'</span><span class="sp"></span><span>'+fmt(hi,m==="sleep"?1:0)+' '+unit+'</span></div><div class="small mute">Grey = no data that day. Orange dot = day has a note.</div>';
+  const nk=Object.keys(S.notes).filter(k=>S.notes[k]).sort().reverse().slice(0,30);
+  return'<div class="row" style="margin-bottom:12px">'+pill([["steps","Steps"],["sleep","Sleep"],["ready","Readiness"]],m,"data-cm")+pill([["month","Month"],["year","Year"]],C.per,"data-cp")+'<span class="sp"></span><button data-co="-1">&#8592;</button><span class="small">'+lab+'</span><button data-co="1" '+(C.off>=0?"disabled":"")+'>&#8594;</button></div>'
+   +'<div class="card">'+body+legend+'<div class="small mute" style="margin-top:8px">Tap any day to open it.</div></div>'
+   +(nk.length?'<div class="card"><h2>Notes</h2><table>'+nk.map(k=>'<tr class="clk" data-day="'+k+'"><td style="white-space:nowrap">'+k+'</td><td style="text-align:left;padding-left:12px">'+esc(S.notes[k].slice(0,90))+'</td></tr>').join("")+'</table></div>':'');
+}
+function openDay(k){S.day=k;render();try{window.scrollTo(0,0)}catch(e){}}
+function wireCharts(){
+  document.querySelectorAll("svg.chart[data-c]").forEach(sv=>{
+    const c=CH[+sv.dataset.c];if(!c)return;
+    const card=sv.closest(".card"),rd=card&&card.querySelector(".rd"),cur=sv.querySelector(".cur"),W=640,L=34,R=8,n=c.pts.length;
+    const idx=e=>{const r=sv.getBoundingClientRect(),vx=(e.clientX-r.left)/(r.width||1)*W;
+      const i=c.kind==="bar"?Math.floor((vx-L)/(W-L-R)*n):Math.round((vx-L)/(W-L-R)*(n-1));return Math.max(0,Math.min(n-1,i||0))};
+    const show=i=>{const p=c.pts[i];if(!p)return;
+      const x=c.kind==="bar"?L+(W-L-R)*(i+.5)/n:(n===1?(L+W-R)/2:L+(W-L-R)*i/(n-1));
+      if(cur){cur.setAttribute("x1",x);cur.setAttribute("x2",x);cur.setAttribute("visibility","visible")}
+      const dt=p.d?pd(p.d):null,lab=dt?(p.ym?dt.toLocaleString(undefined,{month:"long",year:"numeric"})+" (daily average)":dt.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric",year:"numeric"})):p.l;
+      const v=p.v==null?"no data":fmt(p.v,c.o.dp)+" "+(c.o.unit||"");
+      if(rd){rd.innerHTML="<b>"+esc(lab)+"</b>: "+esc(v)+(p.ym?"":" &middot; tap to open this day")+(dt&&S.notes[p.d]?'<br><span class="warn">Note: '+esc(S.notes[p.d].slice(0,80))+"</span>":"");rd.classList.remove("mute")}};
+    let down=null;
+    sv.addEventListener("pointerdown",e=>{down={x:e.clientX,y:e.clientY,t:Date.now()};show(idx(e))});
+    sv.addEventListener("pointermove",e=>{show(idx(e))});
+    sv.addEventListener("pointerleave",e=>{if(e.pointerType==="mouse"&&cur)cur.setAttribute("visibility","hidden")});
+    sv.addEventListener("pointerup",e=>{if(!down)return;const ok=Math.abs(e.clientX-down.x)<8&&Math.abs(e.clientY-down.y)<8&&Date.now()-down.t<700;down=null;
+      if(!ok)return;const p=c.pts[idx(e)];if(!p||!p.d)return;
+      if(p.ym){const dt=pd(p.d),t=today();S.period="month";S.offset=(dt.getFullYear()-t.getFullYear())*12+dt.getMonth()-t.getMonth();if(S.offset>0)S.offset=0;render()}
+      else openDay(p.d)});
+    sv.addEventListener("pointercancel",()=>{down=null});
+  });
+}
+function wireDay(){
+  document.querySelectorAll("[data-day]").forEach(b=>b.onclick=()=>openDay(b.dataset.day));
+  document.querySelectorAll("[data-dday]").forEach(b=>b.onclick=()=>{const n=addDays(pd(S.day),+b.dataset.dday);if(n>today())return;S.day=ds(n);render()});
+  const bk=$("#back");if(bk)bk.onclick=()=>{S.day=null;render()};
+  const saveNote=v=>{if(v.trim())S.notes[S.day]=v;else delete S.notes[S.day];store.set("mp.notes",S.notes);const m=$("#ntm");if(m)m.textContent="Saved."};
+  const nt=$("#nt");if(nt)nt.oninput=()=>saveNote(nt.value);
+  document.querySelectorAll("[data-chip]").forEach(b=>b.onclick=()=>{const v=(nt.value.trim()?nt.value.trim()+"; ":"")+b.dataset.chip;nt.value=v;saveNote(v)});
+  document.querySelectorAll("[data-feeld]").forEach(b=>b.onclick=()=>{S.ratings[S.day]=+b.dataset.feeld;store.set("mp.ratings",S.ratings);render()});
+  document.querySelectorAll("[data-cm]").forEach(b=>b.onclick=()=>{S.cal.m=b.dataset.cm;render()});
+  document.querySelectorAll("[data-cp]").forEach(b=>b.onclick=()=>{S.cal.per=b.dataset.cp;S.cal.off=0;render()});
+  document.querySelectorAll("[data-co]").forEach(b=>b.onclick=()=>{S.cal.off=Math.min(0,S.cal.off+ +b.dataset.co);render()});
+}
+
 // ---------- views ----------
-const TABS=[["overview","Overview"],["steps","Steps & movement"],["weight","Weight"],["training","Training"],["sleep","Sleep"],["heart","Heart & recovery"],["ready","Readiness"]];
+const TABS=[["overview","Overview"],["steps","Steps & movement"],["weight","Weight"],["training","Training"],["sleep","Sleep"],["heart","Heart & recovery"],["cal","Calendar"],["ready","Readiness"]];
 function kpi(l,v,sub){return'<div class="card kpi" style="margin:0"><div class="l">'+l+'</div><div class="v">'+v+'</div><div class="small mute">'+sub+'</div></div>'}
 function overview(){
   const [a,b]=completeWeek(0),[pa,pb]=completeWeek(1),w=(k,x,y)=>range(k,x,y);
@@ -249,7 +357,7 @@ function overview(){
    +(types?'<div class="card"><h2>Activity by type</h2><table><tr><th>Type</th><th>Sessions</th><th>Time</th></tr>'+types+'</table></div>':"");
 }
 function body(){
-  const T=S.tab;if(T==="overview")return overview();if(T==="ready")return readinessView();
+  if(S.day)return dayView();const T=S.tab;if(T==="cal")return calView();if(T==="overview")return overview();if(T==="ready")return readinessView();
   const bar=(()=>{const [a,b]=interval();const lab=S.period==="year"?a.getFullYear():S.period==="month"?a.toLocaleString(undefined,{month:"long",year:"numeric"}):a.toLocaleDateString(undefined,{month:"short",day:"numeric"})+" to "+b.toLocaleDateString(undefined,{month:"short",day:"numeric"});
     return'<div class="row" style="margin-bottom:12px"><div class="pill">'+["week","month","year"].map(p=>'<button data-per="'+p+'" class="'+(S.period===p?"on":"")+'">'+p[0].toUpperCase()+p.slice(1)+'</button>').join("")+'</div><span class="sp"></span><button data-off="-1">&#8592;</button><span class="small">'+lab+'</span><button data-off="1" '+(S.offset>=0?"disabled":"")+'>&#8594;</button></div>'})();
   let h=bar;
@@ -260,6 +368,7 @@ function body(){
   if(T==="heart")h+=metric("Resting heart rate","rhr",{kind:"line",agg:"avg",dp:0,unit:"bpm"})+metric("Heart rate variability","hrv",{kind:"line",agg:"avg",dp:0,unit:"ms"});
   return h}
 function render(){
+  CH=[];
   const signed=S.token||Object.keys(S.data).length;
   if(!signed){$("#app").innerHTML='<div class="center"><h1>My fitness history</h1><p class="mute" style="max-width:420px;margin:14px auto">See your steps, weight, training, sleep, heart rate and a daily readiness score from your Google Health data. Your data stays in this browser.</p>'
     +(S.msg?'<p class="warn small">'+S.msg+'</p>':"")+'<p><button class="pri" id="si">Sign in with Google</button></p><p><button class="link" id="sm">Preview the design with sample numbers</button></p><p class="small mute">Reads steps, activity, sleep, heart and body measurements, read-only. Sign out any time.</p></div>';
@@ -273,10 +382,11 @@ function render(){
    +'<div class="card hide" id="gc"><h2>Goals</h2><p class="small mute">Set 0 to hide a goal line.</p><div class="row">Steps per day <input type="number" id="gs" value="'+S.goals.steps+'"> Weight kg <input type="number" id="gw" step="0.1" value="'+S.goals.weight+'"> <button class="pri" id="gsave">Save</button></div></div>';
   $("#rf").onclick=()=>S.sample?loadSample():S.token?refresh():signIn();$("#so").onclick=signOut;$("#go").onclick=()=>$("#gc").classList.toggle("hide");
   $("#gsave").onclick=()=>{S.goals={steps:+$("#gs").value||0,weight:+$("#gw").value||0};store.set("mp.goals",S.goals);render()};
-  document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab;S.offset=0;render()});
+  document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab;S.offset=0;S.day=null;render()});
   document.querySelectorAll("[data-per]").forEach(b=>b.onclick=()=>{S.period=b.dataset.per;S.offset=0;render()});
   document.querySelectorAll("[data-off]").forEach(b=>b.onclick=()=>{S.offset+=+b.dataset.off;if(S.offset>0)S.offset=0;render()});
   document.querySelectorAll("[data-feel]").forEach(b=>b.onclick=()=>{const ld2=lastDay();S.ratings[ds(ld2)]=+b.dataset.feel;store.set("mp.ratings",S.ratings);render()});
+  wireCharts();wireDay();
 }
 render();
 if("serviceWorker"in navigator)addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
