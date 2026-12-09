@@ -251,7 +251,7 @@ function readinessView(){
 
 
 // ---------- day page, calendar, chart scrubbing ----------
-const longDate=d=>d.toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric",year:"numeric"});
+const longDate=d=>d.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric",year:"numeric"});
 const partsOf=f=>{const p=[];
   if(f.rhrDev>0)p.push("resting HR +"+fmt(f.rhrDev,1)+" bpm above your 28-day norm");
   if(f.sleepMin!=null&&f.sleepMin<450)p.push("sleep "+fmt(f.sleepMin/60,1)+" h (target 7.5)");
@@ -270,7 +270,7 @@ function dayView(){
   const note=S.notes[d]||"",rated=S.ratings[d];
   const stars=[1,2,3,4,5].map(n=>'<button data-feeld="'+n+'" class="'+(rated===n?"on":"")+'">'+n+'</button>').join("");
   const chips=["Sick","Travel","Hard workout","Alcohol","Late night","Stressed"].map(c=>'<button class="chip" data-chip="'+c+'">'+c+'</button>').join("");
-  return'<div class="row" style="margin-bottom:12px"><button id="back">&#8592; Back</button><span class="sp"></span><button data-dday="-1">&#8592;</button><span style="min-width:180px;text-align:center"><b>'+longDate(dt)+'</b></span><button data-dday="1" '+(dt>=t?"disabled":"")+'>&#8594;</button></div>'
+  return'<div class="row" style="margin-bottom:12px;flex-wrap:nowrap;gap:6px"><button id="back">&#8592; Back</button><span class="sp"></span><button data-dday="-1">&#8592;</button><span style="text-align:center;white-space:nowrap;font-size:14px"><b>'+longDate(dt)+'</b></span><button data-dday="1" '+(dt>=t?"disabled":"")+'>&#8594;</button></div>'
    +(f?'<div class="card"><div class="row"><div><div class="big" style="color:'+scoreColor(sc)+'">'+fmt(sc)+'</div><div class="small mute">Readiness for this day</div></div><div class="sp"></div><div style="text-align:right"><b>'+tr[0]+'</b><div class="small mute">'+tr[1]+'</div></div></div><div class="bar" style="margin:12px 0"><i style="width:'+sc+'%;background:'+scoreColor(sc)+'"></i></div><div class="small">'+(pr.length?"Pulling it down: "+pr.join("; ")+".":"Nothing is pulling it down.")+'</div></div>'
     :'<div class="card small mute">Readiness is not available for this day (it needs resting heart rate for the day and 14 of the 28 days before).</div>')
    +'<div class="grid" style="margin-bottom:12px">'+cell("Steps","steps",0,"")+cell("Calories burned","burned",0,"kcal")+cell("Distance","distance",1,"km")+cell("Resting HR","rhr",0,"bpm")+cell("HRV","hrv",0,"ms")+cell("Sleep","sleep",1,"h")+cell("Weight","weight",1,"kg")+cell("Body fat","fat",1,"%")+cell("Strength","strengthMin",0,"min")+cell("Cardio","cardioMin",0,"min")+'</div>'
@@ -290,9 +290,9 @@ function calView(){
       s+='<div class="cd'+(mini?" mini":"")+(fut?" fut":"")+'" '+(fut?"":'data-day="'+k+'"')+' style="'+(bg?"background:"+bg+";color:"+fg+";border-color:transparent":"")+'" title="'+k+'">'+(mini?"":d)+(S.notes[k]?'<i></i>':"")+'</div>'}
     return'<div class="cal">'+s+'</div>'};
   let body="",lab="";
-  if(C.per==="month"){const f=new Date(t.getFullYear(),t.getMonth()+C.off,1);lab=f.toLocaleString(undefined,{month:"long",year:"numeric"});
+  if(C.per==="month"){const f=new Date(t.getFullYear(),t.getMonth()+C.off,1);lab=f.toLocaleString(undefined,{month:"short",year:"numeric"});
     body='<div class="cal" style="margin-bottom:4px">'+"SMTWTFS".split("").map(x=>'<div class="wd">'+x+'</div>').join("")+'</div>'+grid(f.getFullYear(),f.getMonth(),false)}
-  else{const y=t.getFullYear()+C.off;lab=String(y);body='<div class="yr">'+Array.from({length:12},(_,i)=>'<div><div class="small mute" style="margin-bottom:4px">'+new Date(y,i,1).toLocaleString(undefined,{month:"long"})+'</div>'+grid(y,i,true)+'</div>').join("")+'</div>'}
+  else{const y=t.getFullYear()+C.off;lab=String(y);body='<div class="yr">'+Array.from({length:12},(_,i)=>'<div><div class="small mute" style="margin-bottom:4px">'+new Date(y,i,1).toLocaleString(undefined,{month:"short"})+'</div>'+grid(y,i,true)+'</div>').join("")+'</div>'}
   const pill=(items,cur,attr)=>'<div class="pill">'+items.map(i=>'<button '+attr+'="'+i[0]+'" class="'+(cur===i[0]?"on":"")+'">'+i[1]+'</button>').join("")+'</div>';
   const unit=m==="steps"?"steps":m==="sleep"?"h":"score";
   const legend=m==="ready"?'<div class="small mute" style="margin-top:10px">Colours: <span style="color:#b4561c">&#9632;</span> RECOVER (&lt;40) <span style="color:#b4861c">&#9632;</span> EASY <span style="color:#6a8f3a">&#9632;</span> NORMAL <span style="color:#1f6f5c">&#9632;</span> PUSH (80+). Grey = no score for that day.</div>'
@@ -312,7 +312,7 @@ function wireCharts(){
     const show=i=>{const p=c.pts[i];if(!p)return;
       const x=c.kind==="bar"?L+(W-L-R)*(i+.5)/n:(n===1?(L+W-R)/2:L+(W-L-R)*i/(n-1));
       if(cur){cur.setAttribute("x1",x);cur.setAttribute("x2",x);cur.setAttribute("visibility","visible")}
-      const dt=p.d?pd(p.d):null,lab=dt?(p.ym?dt.toLocaleString(undefined,{month:"long",year:"numeric"})+" (daily average)":dt.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric",year:"numeric"})):p.l;
+      const dt=p.d?pd(p.d):null,lab=dt?(p.ym?dt.toLocaleString(undefined,{month:"short",year:"numeric"})+" (daily average)":dt.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric",year:"numeric"})):p.l;
       const v=p.v==null?"no data":fmt(p.v,c.o.dp)+" "+(c.o.unit||"");
       if(rd){rd.innerHTML="<b>"+esc(lab)+"</b>: "+esc(v)+(p.ym?"":" &middot; tap to open this day")+(dt&&S.notes[p.d]?'<br><span class="warn">Note: '+esc(S.notes[p.d].slice(0,80))+"</span>":"");rd.classList.remove("mute")}};
     let down=null;
@@ -359,7 +359,7 @@ function overview(){
 }
 function body(){
   if(S.day)return dayView();const T=S.tab;if(T==="cal")return calView();if(T==="overview")return overview();if(T==="ready")return readinessView();
-  const bar=(()=>{const [a,b]=interval();const lab=S.period==="year"?a.getFullYear():S.period==="month"?a.toLocaleString(undefined,{month:"long",year:"numeric"}):a.toLocaleDateString(undefined,{month:"short",day:"numeric"})+" to "+b.toLocaleDateString(undefined,{month:"short",day:"numeric"});
+  const bar=(()=>{const [a,b]=interval();const lab=S.period==="year"?a.getFullYear():S.period==="month"?a.toLocaleString(undefined,{month:"short",year:"numeric"}):a.toLocaleDateString(undefined,{month:"short",day:"numeric"})+" to "+b.toLocaleDateString(undefined,{month:"short",day:"numeric"});
     return'<div class="row" style="margin-bottom:12px"><div class="pill">'+["week","month","year"].map(p=>'<button data-per="'+p+'" class="'+(S.period===p?"on":"")+'">'+p[0].toUpperCase()+p.slice(1)+'</button>').join("")+'</div><span class="sp"></span><button data-off="-1">&#8592;</button><span class="small">'+lab+'</span><button data-off="1" '+(S.offset>=0?"disabled":"")+'>&#8594;</button></div>'})();
   let h=bar;
   if(T==="steps")h+=metric("Steps","steps",{kind:"bar",agg:"avg",dp:0,unit:"steps",goal:S.goals.steps})+metric("Calories burned","burned",{kind:"bar",agg:"avg",dp:0,unit:"kcal"})+metric("Distance","distance",{kind:"bar",agg:"avg",dp:1,unit:"km"});
